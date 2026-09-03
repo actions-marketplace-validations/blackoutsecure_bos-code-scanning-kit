@@ -1,4 +1,4 @@
-"""Tests for `scan_kit.cli` — argument plumbing + subcommand outputs."""
+"""Tests for `cli` — argument plumbing + subcommand outputs."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from scan_kit import __version__
-from scan_kit import cli as cli_mod
+import cli as cli_mod
+from _version import __version__
 
 # ---------------------------------------------------------------------------
 # version + --version
@@ -65,7 +65,9 @@ def test_validate_with_defaults(tmp_path: Path):
         rc = cli_mod.main(["validate", "--root", str(tmp_path)])
     assert rc == 0
     out = buf.getvalue()
-    assert "built-in defaults" in out
+    assert "Package metadata:" in out
+    assert "bos-code-scanning-kit" in out
+    assert "marketplace-config.json" in out
     assert "scan.tools:" in out
 
 
@@ -89,6 +91,33 @@ def test_validate_invalid_config_returns_2(tmp_path: Path):
         rc = cli_mod.main(["validate", "--root", str(tmp_path)])
     assert rc == 2
     assert "fail_on" in err.getvalue()
+
+
+def test_validate_loads_required_global_config(tmp_path: Path):
+    global_cfg = tmp_path / "org-scan.yml"
+    global_cfg.write_text("code_scanning:\n  owner: global-owner\n")
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = cli_mod.main([
+            "validate",
+            "--root", str(tmp_path),
+            "--global-config", "org-scan.yml",
+            "--use-global-config",
+        ])
+    assert rc == 0
+    assert "global-owner" in buf.getvalue()
+
+
+def test_validate_missing_required_global_config_returns_2(tmp_path: Path):
+    err = io.StringIO()
+    with redirect_stderr(err):
+        rc = cli_mod.main([
+            "validate",
+            "--root", str(tmp_path),
+            "--use-global-config",
+        ])
+    assert rc == 2
+    assert "global config not found" in err.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -166,16 +195,43 @@ def test_posture_writes_skips_json_sidecar(monkeypatch, tmp_path: Path):
     assert rc == 0
     assert skips_path.exists()
     payload = json.loads(skips_path.read_text())
+    assert "findings" in payload
+    assert isinstance(payload["findings"], list)
     assert "skips" in payload
     assert isinstance(payload["skips"], list)
     # No token + no live API → no API-driven probe emits a skip; PS000
     # is `error` (excluded). PS013 (Microsoft Security DevOps detection)
     # always emits exactly one row at the configured severity — default
-    # `skip` when the workflow has no MSDO call site — so the sidecar
-    # for this bare-repo + no-token scenario should contain exactly
-    # that one skip and nothing else.
+    # `skip` when the workflow has no MSDO call site. The LF### licence
+    # rules also skip here: a bare repo has no LICENSE, so there is no
+    # project licence to check in-tree headers against.
     skip_rules = [s["rule_id"] for s in payload["skips"]]
-    assert skip_rules == ["PS013"]
+    assert "PS013" in skip_rules
+    assert set(skip_rules) <= {"PS013", "LF001", "LF002", "LF003", "LF004"}
+
+
+def test_posture_writes_structured_recommendations(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    recommendations_path = tmp_path / "recommendations.json"
+    out = io.StringIO()
+    err = io.StringIO()
+    with redirect_stderr(err), redirect_stdout(out):
+        rc = cli_mod.main([
+            "posture",
+            "--owner", "o", "--repo", "r",
+            "--root", str(tmp_path),
+            "--recommendations-json", str(recommendations_path),
+            "--fail-on", "never",
+        ])
+
+    assert rc == 0
+    payload = json.loads(recommendations_path.read_text())
+    assert payload
+    assert all(item["patch_status"] == "unavailable" for item in payload)
+    assert all(set(item) == {
+        "finding_key", "rule_id", "title", "location", "recommendation",
+        "confidence", "source", "patch_status",
+    } for item in payload)
 
 
 def test_posture_http_timeout_default_is_20(monkeypatch, tmp_path: Path):
@@ -187,7 +243,7 @@ def test_posture_http_timeout_default_is_20(monkeypatch, tmp_path: Path):
         # Return the real audit's no-token result shape so the rest of
         # cmd_posture (printing, sarif, summary, exit code) runs the
         # same path as the unmocked test above.
-        from scan_kit import posture as posture_mod_real
+        import posture as posture_mod_real
         return posture_mod_real.AuditResult(findings=())
 
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
@@ -211,7 +267,7 @@ def test_posture_http_timeout_override_flows_through(monkeypatch, tmp_path: Path
 
     def fake_audit(**kwargs):
         captured.update(kwargs)
-        from scan_kit import posture as posture_mod_real
+        import posture as posture_mod_real
         return posture_mod_real.AuditResult(findings=())
 
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)

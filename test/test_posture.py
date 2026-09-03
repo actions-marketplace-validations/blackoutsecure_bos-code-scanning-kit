@@ -1,4 +1,4 @@
-"""Tests for `scan_kit.posture` — workflow-perms scan, CODEOWNERS scan,
+"""Tests for `posture` — workflow-perms scan, CODEOWNERS scan,
 and the API-driven branch/GHAS audits exercised via a fake client.
 """
 
@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from scan_kit import posture as posture_mod
-from scan_kit.config import (
+import posture as posture_mod
+from config import (
     BranchPosture,
     CodeownersPosture,
     Config,
@@ -124,6 +124,30 @@ def test_no_workflow_dir_is_silent(tmp_path: Path):
     assert findings == []
 
 
+def test_finding_key_is_stable_and_location_sensitive():
+    first = posture_mod.Finding("PS010", "fail", "missing", ".github/workflows/ci.yml")
+    same = posture_mod.Finding("PS010", "warn", "changed text", ".github/workflows/ci.yml")
+    other = posture_mod.Finding("PS010", "fail", "missing", ".github/workflows/release.yml")
+
+    assert first.finding_key == same.finding_key
+    assert first.finding_key != other.finding_key
+
+
+def test_recommendation_dict_has_contract_and_no_unvalidated_patch():
+    finding = posture_mod.Finding(
+        "PS010", "fail", "missing permissions", ".github/workflows/ci.yml",
+    )
+
+    recommendation = finding.recommendation_dict()
+
+    assert set(recommendation) == {
+        "finding_key", "rule_id", "title", "location", "recommendation",
+        "confidence", "source", "patch_status",
+    }
+    assert recommendation["finding_key"] == finding.finding_key
+    assert recommendation["patch_status"] == "unavailable"
+
+
 # ---------------------------------------------------------------------------
 # PS012 — pinned-actions audit
 # ---------------------------------------------------------------------------
@@ -219,6 +243,7 @@ def test_ps012_no_at_suffix_is_offender(tmp_path: Path):
     findings = posture_mod._scan_pinned_actions(tmp_path, cfg)
     target = [f for f in findings if f.rule_id == "PS012"]
     assert target and any(f.severity == "fail" for f in target)
+    assert "Pin third-party GitHub Action references" in target[0].remediation
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +259,8 @@ def test_ps013_default_skip_when_absent(tmp_path: Path):
     target = [f for f in findings if f.rule_id == "PS013"]
     assert len(target) == 1
     assert target[0].severity == "skip"
+    assert "microsoft/security-devops-action" in target[0].remediation
+    assert "workflow permission block" not in target[0].remediation
 
 
 def test_ps013_pass_with_details_when_sha_pinned(tmp_path: Path):
@@ -430,6 +457,109 @@ def test_ps001_pass_when_default_setup_forbidden_but_advanced_active():
     assert "Advanced" in target[0].message
 
 
+def test_finding_has_structured_metadata():
+    finding = posture_mod.Finding(
+        "PS010",
+        "warn",
+        "Workflow permissions were not declared.",
+        location=".github/workflows/ci.yml",
+        evidence={"workflow": "ci.yml"},
+    )
+    payload = finding.to_dict()
+    assert payload["rule_id"] == "PS010"
+    assert payload["severity"] == "warn"
+    assert payload["title"] == "Workflow permissions are declared"
+    assert payload["source"] == "posture"
+    assert payload["location"] == ".github/workflows/ci.yml"
+    assert payload["evidence"] == {"workflow": "ci.yml"}
+    assert payload["remediation"]
+    assert payload["remediation_confidence"] == "deterministic"
+    assert payload["remediation_source"] == "Blackout Secure Recommended Remediation"
+
+
+def test_summary_markdown_includes_summary_and_remediation_columns():
+    result = posture_mod.AuditResult(
+        findings=(
+            posture_mod.Finding(
+                "PS010",
+                "warn",
+                "Workflow permissions were not declared.",
+                location=".github/workflows/ci.yml",
+                remediation="Set a top-level permissions block for the workflow.",
+            ),
+        )
+    )
+    summary = result.summary_markdown()
+    assert "# Blackout Secure Code Scanning Kit Audit Report" in summary
+    assert "**Provided by [Blackout Secure](https://blackoutsecure.app)**" in summary
+    assert "## Summary" in summary
+    assert "**Verdict:** Advisory review recommended" in summary
+    assert "**Totals:**" in summary
+    assert "## Recommended Actions" in summary
+    assert "| Finding Key | Rule | Assessment | Location | Evidence / Why | Recommended Action | Automation |" in summary
+    assert "#### `.github/workflows/ci.yml`" in summary
+    assert "**Findings requiring attention**" in summary
+    assert "| Rule | Severity | Control | Evidence | Recommended Remediation |" in summary
+    assert "| `PS010` | ⚠️ Warning | Workflow permissions are declared |" in summary
+    assert "Set a top-level permissions block" in summary
+
+
+def test_summary_markdown_omits_remediation_for_passed_findings():
+    result = posture_mod.AuditResult(
+        findings=(
+            posture_mod.Finding(
+                "PS011",
+                "pass",
+                "Workflow write access is restricted.",
+                location=".github/workflows/ci.yml",
+                remediation="Tighten workflow permissions.",
+            ),
+        )
+    )
+    summary = result.summary_markdown()
+    assert "#### `.github/workflows/ci.yml`" in summary
+    assert "**Passed controls**" in summary
+    assert "| Rule | Severity | Control | Evidence |" in summary
+    assert "| `PS011` | ✅ Pass | Workflow write access is restricted |" in summary
+    assert "Tighten workflow permissions." not in summary
+
+
+def test_summary_markdown_handles_no_findings():
+    result = posture_mod.AuditResult(findings=())
+    summary = result.summary_markdown()
+    assert "# Blackout Secure Code Scanning Kit Audit Report" in summary
+    assert "## Summary" in summary
+    assert "**Verdict:** Controls passed" in summary
+    assert "_No findings were emitted by the configured audit controls._" in summary
+
+
+def test_summary_markdown_groups_workflow_findings_by_file():
+    result = posture_mod.AuditResult(
+        findings=(
+            posture_mod.Finding(
+                "PS010",
+                "pass",
+                "Workflow permissions are declared.",
+                location=".github/workflows/ci.yml",
+                remediation="Add a permissions block.",
+            ),
+            posture_mod.Finding(
+                "PS011",
+                "warn",
+                "Workflow uses broad write access.",
+                location=".github/workflows/ci.yml",
+                remediation="Reduce write permissions.",
+            ),
+        )
+    )
+    summary = result.summary_markdown()
+    assert "### Workflow and action files" in summary
+    assert "#### `.github/workflows/ci.yml`" in summary
+    assert "**Findings requiring attention**" in summary
+    assert "**Passed controls**" in summary
+    assert "| Location |" not in summary.split("### Workflow and action files", 1)[1]
+
+
 def test_ps001_skip_when_default_setup_forbidden_and_no_advanced_analyses():
     # Default-setup forbidden AND analyses comes back empty (or also
     # forbidden, or any non-200). We cannot distinguish "Default setup
@@ -487,6 +617,8 @@ def test_ps004_skip_on_403():
         f.rule_id == "PS004" and f.severity == "skip" and "forbidden" in f.message
         for f in out
     )
+    target = [f for f in out if f.rule_id == "PS004"]
+    assert "Administration: read" in target[0].remediation
 
 
 def test_ps002_skip_on_403():
@@ -507,6 +639,8 @@ def test_ps002_skip_on_403():
         f.rule_id == "PS002" and f.severity == "skip" and "forbidden" in f.message
         for f in out
     )
+    target = [f for f in out if f.rule_id == "PS002"]
+    assert "Secret scanning alerts: read" in target[0].remediation
 
 
 def test_skip_severities_skip_api_calls():
@@ -691,6 +825,18 @@ def test_ps020_warns_when_branch_unprotected():
     fake = FakeGitHub({})   # 404 for everything
     out = posture_mod._audit_one_branch(fake, "o", "r", "main", BranchPosture())
     assert any(f.rule_id == "PS020" and f.severity == "warn" for f in out)
+
+
+def test_ps020_skips_when_branch_protection_is_forbidden():
+    fake = FakeGitHub({
+        "/repos/o/r/branches/main/protection": (None, 403),
+    })
+    out = posture_mod._audit_one_branch(fake, "o", "r", "main", BranchPosture())
+    target = [f for f in out if f.rule_id == "PS020"]
+    assert target and target[0].severity == "skip"
+    assert "forbidden" in target[0].message
+    assert "SCANNING_PAT" in target[0].remediation
+    assert not any(f.rule_id in {"PS021", "PS022", "PS023", "PS024", "PS025"} for f in out)
 
 
 def test_ps021_pass_when_reviews_meet_threshold():
