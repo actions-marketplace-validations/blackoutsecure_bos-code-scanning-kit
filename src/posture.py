@@ -6,7 +6,7 @@ Audits, in one pass against the GitHub REST API:
     Workflow permissions       Every workflow has a `permissions:` block,
     (PS010-011)                no `permissions: write-all` (incl. job-level).
     Branch protection          Required reviews, signed commits, force-push,
-    (PS020-024)                status checks, conversation resolution.
+    (PS020-025)                status checks, conversation resolution.
     CODEOWNERS                 File present, syntactically valid, optionally
     (PS030-031)                API-verifies referenced users/teams.
 
@@ -28,6 +28,7 @@ import json
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -122,7 +123,7 @@ def _recommended_actions(totals: dict[str, int]) -> list[str]:
     if totals["warn"]:
         actions.append("Review Warning findings during the next hardening cycle and document any accepted risk.")
     if totals["skip"]:
-        actions.append("Re-run with the required token scopes, such as a scoped `SCANNING_PAT`, to convert Not Assessed checks into pass/fail evidence.")
+        actions.append("Re-run with a GitHub App installation token that has the required read scopes to convert Not Assessed checks into pass/fail evidence. A scoped `SCANNING_PAT` remains a legacy fallback.")
     if not actions:
         actions.append("Maintain the current controls and keep this audit in the release or pull-request evidence trail.")
     actions.append("Review the SARIF upload in GitHub code scanning for durable finding history and alert triage.")
@@ -172,7 +173,10 @@ def _default_finding_remediation(rule_id: str, message: str) -> str:
     if rule_id == "PS001":
         return "Enable GitHub code scanning via Default setup or Advanced setup and ensure a supported CodeQL workflow is configured."
     if rule_id == "PS002":
-        return "Turn on GitHub secret scanning for the repository and review any existing alerts that should be remediated."
+        return (
+            "Turn on GitHub secret scanning for the repository and review any existing alerts that should be remediated. "
+            "Learn about availability and eligibility: https://docs.github.com/en/code-security/secret-scanning/introduction/about-secret-scanning#how-can-i-access-this-feature"
+        )
     if rule_id == "PS003":
         return "Enable Dependabot vulnerability alerts and configure automated dependency updates for the repository."
     if rule_id == "PS004":
@@ -524,6 +528,7 @@ class GitHub:
             )
         self.token = token
         self.timeout = timeout
+        self.last_accepted_permissions = ""
 
     # GET; returns parsed JSON or None on 404.
     def get(self, path: str, *, accept: str = "application/vnd.github+json") -> Any:
@@ -545,12 +550,26 @@ class GitHub:
         try:
             return self.get(path, accept=accept), 200
         except GitHubError as exc:
-            msg = str(exc)
-            if "404" in msg:
-                return None, 404
-            if "403" in msg:
-                return None, 403
+            cause = exc.__cause__
+            if isinstance(cause, urllib.error.HTTPError) and cause.code in (403, 404):
+                return None, cause.code
             raise
+
+    def patch(self, path: str, payload: dict[str, Any]) -> Any:
+        """PATCH a repository setting using an explicitly supplied JSON body."""
+        req = urllib.request.Request(
+            f"{self.BASE}{path}",
+            data=json.dumps(payload).encode("utf-8"),
+            method="PATCH",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/vnd.github+json",
+                "Content-Type": "application/json",
+                "User-Agent": self.UA,
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        return self._do(req)
 
     def get_raw_text(self, owner: str, repo: str, branch: str, path: str) -> str | None:
         """Fetch a file's contents from a branch HEAD. Returns None on 404."""
@@ -572,11 +591,17 @@ class GitHub:
         for attempt in range(3):
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    self.last_accepted_permissions = resp.headers.get(
+                        "X-Accepted-GitHub-Permissions", ""
+                    )
                     raw = resp.read()
                     if not raw:
                         return None
                     return json.loads(raw.decode("utf-8"))
             except urllib.error.HTTPError as exc:
+                self.last_accepted_permissions = exc.headers.get(
+                    "X-Accepted-GitHub-Permissions", ""
+                )
                 # 5xx → retry; 4xx → fail fast with friendly message.
                 if 500 <= exc.code < 600 and attempt < 2:
                     last_exc = exc
@@ -779,9 +804,14 @@ def _scan_pinned_actions(repo_root: Path, cfg: WorkflowsPosture) -> list[Finding
 # ---------------------------------------------------------------------------
 
 def _scan_msdo(repo_root: Path, cfg: WorkflowsPosture) -> list[Finding]:
-    """PS013 — detect `microsoft/security-devops-action` usage in workflows.
+    """PS013 — assess Microsoft Security DevOps coverage.
 
-    Best-effort, local-only static probe. The MSDO action is a meta-
+    `action` and `auto` inspect local workflow files for the MSDO action.
+    Microsoft Defender for Cloud agentless scanning has no repository-local
+    artifact, so it must be declared as `msdo_coverage: codeless`; this action
+    intentionally does not claim to verify external connector state.
+
+    The MSDO action is a meta-
     runner bundling Microsoft's OSS analyzers (Bandit / BinSkim / Trivy /
     Terrascan / Template-Analyzer / ESLint). We report it as part of the
     security posture so audits capture coverage even when those analyzers
@@ -796,6 +826,14 @@ def _scan_msdo(repo_root: Path, cfg: WorkflowsPosture) -> list[Finding]:
                          to push adoption org-wide.
     """
     out: list[Finding] = []
+    if cfg.msdo_coverage == "codeless":
+        out.append(Finding(
+            "PS013", "pass",
+            "Microsoft Defender for Cloud codeless coverage declared (agentless code scanning) via "
+            "`msdo_coverage: codeless`; "
+            "external connector state cannot be verified from repository files",
+        ))
+        return out
     wf_dir = repo_root / ".github" / "workflows"
     if not wf_dir.is_dir():
         # No workflows at all — nothing to scan, but still surface the
@@ -853,8 +891,11 @@ def _scan_msdo(repo_root: Path, cfg: WorkflowsPosture) -> list[Finding]:
         out.append(Finding(
             "PS013", cfg.detect_msdo,
             "Microsoft Security DevOps action (`microsoft/security-devops-action`) "
-            "not detected in any workflow — consider adding it for OSS analyzer "
-            "coverage (Bandit / BinSkim / Trivy / Terrascan / Template-Analyzer / ESLint).",
+            "not detected in any workflow. Microsoft Defender for Cloud agentless coverage "
+            "cannot be detected from repository files; set `posture.workflows.msdo_coverage: codeless` "
+            "when the GitHub connector is enabled. Otherwise consider adding the action for "
+            "in-pipeline, near-real-time OSS analyzer coverage (Bandit / BinSkim / Trivy / Terrascan / "
+            "Template-Analyzer / ESLint).",
         ))
 
     return out
@@ -898,7 +939,15 @@ def audit(
         findings.append(Finding("PS000", "error", str(exc)))
         return AuditResult(findings=tuple(findings))
 
-    findings.extend(_audit_ghas(gh, owner, repo, cfg.posture.ghas))
+    findings.extend(
+        _audit_ghas(
+            gh,
+            owner,
+            repo,
+            cfg.posture.ghas,
+            auto_enable_secret_scanning=cfg.remediation.auto_enable_secret_scanning,
+        )
+    )
     findings.extend(_audit_branches(gh, owner, repo, cfg.posture.branches))
     findings.extend(_audit_codeowners_api(gh, owner, repo, cfg.posture.codeowners, repo_root))
     findings.extend(_audit_dependency_licenses(gh, owner, repo, cfg.posture.dependencies))
@@ -943,14 +992,44 @@ def _ghas_entitlement(body: Any, status: int) -> str:
     return "unknown"
 
 
-_GHAS_NOT_ENTITLED_HINT = (
-    "GitHub Advanced Security is not enabled for this private repository "
-    "— Settings → Code security → GitHub Advanced Security → Enable "
-    "(requires the GHAS SKU). Skipping to avoid a false-negative warning."
+_CODE_SECURITY_NOT_ENTITLED_HINT = (
+    "GitHub Code Security is not available for this private or internal repository. "
+    "Code scanning is free for public repositories; private/internal repositories require the "
+    "appropriate GitHub Code Security entitlement. Learn more: https://docs.github.com/en/get-started/"
+    "learning-about-github/about-github-advanced-security. Skipping to avoid a false-negative warning."
 )
 
 
-def _audit_ghas(gh: GitHub, owner: str, repo: str, cfg: GHASPosture) -> list[Finding]:
+def _secret_protection_not_entitled_hint(repo_body: Any) -> str:
+    owner = repo_body.get("owner") if isinstance(repo_body, dict) else {}
+    owner_type = owner.get("type") if isinstance(owner, dict) else ""
+    if owner_type == "Organization":
+        eligibility = (
+            "Organization-owned private/internal repositories require GitHub Secret Protection "
+            "on GitHub Team or Enterprise Cloud."
+        )
+    else:
+        eligibility = (
+            "User-owned private repositories require GitHub Enterprise Cloud with Enterprise Managed Users, "
+            "or GitHub Enterprise Server with GitHub Secret Protection."
+        )
+    return (
+        "GitHub Secret Protection is not available for this private or internal repository. "
+        "Secret scanning is free for public repositories. "
+        f"{eligibility} Review eligibility and licensing: "
+        "https://docs.github.com/en/code-security/secret-scanning/introduction/"
+        "about-secret-scanning#how-can-i-access-this-feature. Skipping to avoid a false-negative warning."
+    )
+
+
+def _audit_ghas(
+    gh: GitHub,
+    owner: str,
+    repo: str,
+    cfg: GHASPosture,
+    *,
+    auto_enable_secret_scanning: bool = False,
+) -> list[Finding]:
     out: list[Finding] = []
 
     # Single repo-metadata fetch up front: powers the entitlement gate for
@@ -983,7 +1062,7 @@ def _audit_ghas(gh: GitHub, owner: str, repo: str, cfg: GHASPosture) -> list[Fin
         if entitlement == "not_entitled":
             out.append(Finding(
                 "PS001", "skip",
-                f"GHAS code scanning unavailable — {_GHAS_NOT_ENTITLED_HINT}",
+                f"GitHub code scanning unavailable — {_CODE_SECURITY_NOT_ENTITLED_HINT}",
             ))
         else:
             body, status = gh.get_or_none(f"/repos/{owner}/{repo}/code-scanning/default-setup")
@@ -1043,25 +1122,47 @@ def _audit_ghas(gh: GitHub, owner: str, repo: str, cfg: GHASPosture) -> list[Fin
         if entitlement == "not_entitled":
             out.append(Finding(
                 "PS002", "skip",
-                f"GHAS secret scanning unavailable — {_GHAS_NOT_ENTITLED_HINT}",
+                f"GitHub secret scanning unavailable — {_secret_protection_not_entitled_hint(repo_body)}",
             ))
         else:
             _body, status = gh.get_or_none(f"/repos/{owner}/{repo}/secret-scanning/alerts?per_page=1")
             if status == 200:
                 out.append(Finding("PS002", "pass", "GHAS secret scanning is enabled"))
             elif status == 404:
-                out.append(Finding(
-                    "PS002", cfg.require_secret_scanning,
-                    "GHAS secret scanning is not enabled — Settings → Code security → Secret scanning → Enable",
-                ))
+                if auto_enable_secret_scanning:
+                    try:
+                        gh.patch(
+                            f"/repos/{owner}/{repo}",
+                            {"security_and_analysis": {"secret_scanning": {"status": "enabled"}}},
+                        )
+                    except GitHubError as exc:
+                        out.append(Finding(
+                            "PS002", cfg.require_secret_scanning,
+                            "GHAS secret scanning is not enabled and the requested automatic enablement failed",
+                            remediation=(
+                                "The repository is eligible, but the supplied token could not enable secret scanning: "
+                                f"{exc}. Grant the GitHub App repository Administration: write permission, or enable it manually. "
+                                "Instructions: https://docs.github.com/en/code-security/secret-scanning/working-with-secret-scanning-and-push-protection"
+                            ),
+                        ))
+                    else:
+                        out.append(Finding(
+                            "PS002", "pass",
+                            "GHAS secret scanning was enabled automatically by the configured remediation policy",
+                        ))
+                else:
+                    out.append(Finding(
+                        "PS002", cfg.require_secret_scanning,
+                        "GHAS secret scanning is not enabled — Settings → Code security → Secret scanning → Enable",
+                    ))
             elif status == 403:
                 # Token-scope limitation — see PS001 comment above.
                 out.append(Finding(
                     "PS002", "skip",
                     "secret scanning probe forbidden — token cannot read the secret-scanning endpoint (403)",
                     remediation=(
-                        "Provide SCANNING_PAT with Secret scanning alerts: read and repository "
-                        "Administration: read access, then rerun the audit. Only after the setting "
+                        "Use a GitHub App installation token with Secret scanning alerts: read and repository "
+                        "Administration: read access, then rerun the audit. A scoped SCANNING_PAT is a legacy fallback. Only after the setting "
                         "is readable should secret scanning be enabled or existing alerts remediated."
                     ),
                 ))
@@ -1087,13 +1188,18 @@ def _audit_ghas(gh: GitHub, owner: str, repo: str, cfg: GHASPosture) -> list[Fin
             ))
         elif status == 403:
             # Token-scope limitation — see PS001 comment above.
+            accepted_permissions = getattr(gh, "last_accepted_permissions", "").strip()
+            permission_hint = (
+                f" GitHub accepted-permissions hint: `{accepted_permissions}`."
+                if accepted_permissions else ""
+            )
             out.append(Finding(
                 "PS003", "skip",
                 "Dependabot probe forbidden — token cannot read vulnerability-alert settings (403)",
                 remediation=(
-                    "Provide SCANNING_PAT with Dependabot alerts: read and repository Administration: read "
-                    "access, then rerun the audit. If the setting is then confirmed disabled, enable "
-                    "Dependabot alerts in Settings → Code security."
+                    "Use a GitHub App installation token with Dependabot alerts: read and repository Administration: read "
+                    "access, then rerun the audit. A scoped SCANNING_PAT is a legacy fallback. If the setting is then confirmed disabled, enable "
+                    f"Dependabot alerts in Settings → Code security.{permission_hint}"
                 ),
             ))
         else:
@@ -1112,7 +1218,7 @@ def _audit_ghas(gh: GitHub, owner: str, repo: str, cfg: GHASPosture) -> list[Fin
         if entitlement == "not_entitled":
             out.append(Finding(
                 "PS004", "skip",
-                f"GHAS secret-scanning push protection unavailable — {_GHAS_NOT_ENTITLED_HINT}",
+                f"GitHub secret-scanning push protection unavailable — {_secret_protection_not_entitled_hint(repo_body)}",
             ))
         elif repo_status == 200 and isinstance(repo_body, dict):
             sa = repo_body.get("security_and_analysis")
@@ -1121,7 +1227,8 @@ def _audit_ghas(gh: GitHub, owner: str, repo: str, cfg: GHASPosture) -> list[Fin
                     "PS004", "skip",
                     "push-protection probe needs repository administration access — `security_and_analysis` is not visible",
                     remediation=(
-                        "Provide SCANNING_PAT with repository Administration: read access, then rerun the audit. "
+                        "Use a GitHub App installation token with repository Administration: read access, then rerun the audit. "
+                        "A scoped SCANNING_PAT is a legacy fallback. "
                         "Only after the setting is readable should secret-scanning push protection be enabled."
                     ),
                 ))
@@ -1143,7 +1250,8 @@ def _audit_ghas(gh: GitHub, owner: str, repo: str, cfg: GHASPosture) -> list[Fin
                 "PS004", "skip",
                 "push-protection probe forbidden — token cannot read repository security settings (403)",
                 remediation=(
-                    "Provide SCANNING_PAT with repository Administration: read access, then rerun the audit. "
+                    "Use a GitHub App installation token with repository Administration: read access, then rerun the audit. "
+                    "A scoped SCANNING_PAT is a legacy fallback. "
                     "Only after the setting is readable should secret-scanning push protection be enabled."
                 ),
             ))
@@ -1157,7 +1265,7 @@ def _audit_ghas(gh: GitHub, owner: str, repo: str, cfg: GHASPosture) -> list[Fin
 
 
 # ---------------------------------------------------------------------------
-# PS020-024 — Branch protection
+# PS020-025 — Effective classic and ruleset branch protection
 # ---------------------------------------------------------------------------
 
 def _audit_branches(
@@ -1172,6 +1280,26 @@ def _audit_branches(
     return out
 
 
+def _active_branch_rules(
+    gh: GitHub, owner: str, repo: str, branch: str,
+) -> tuple[list[dict[str, Any]] | None, int]:
+    rules: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        body, status = gh.get_or_none(
+            f"/repos/{owner}/{repo}/rules/branches/{branch}?per_page=100&page={page}"
+        )
+        if status != 200 or not isinstance(body, list):
+            return None, status
+        for rule in body:
+            if not isinstance(rule, dict) or not isinstance(rule.get("type"), str) or not rule["type"]:
+                return None, 200
+            rules.append(rule)
+        if len(body) < 100:
+            return rules, 200
+        page += 1
+
+
 def _audit_one_branch(
     gh: GitHub,
     owner: str,
@@ -1181,12 +1309,8 @@ def _audit_one_branch(
 ) -> list[Finding]:
     out: list[Finding] = []
     loc = f"branch:{branch}"
-    body, status = gh.get_or_none(f"/repos/{owner}/{repo}/branches/{branch}/protection")
-
-    if status == 404:
-        out.append(Finding("PS020", want.severity,
-                           f"branch `{branch}` has no protection rules", location=loc))
-        return out
+    branch_path = urllib.parse.quote(branch, safe="")
+    body, status = gh.get_or_none(f"/repos/{owner}/{repo}/branches/{branch_path}/protection")
 
     if status == 403:
         out.append(Finding(
@@ -1195,21 +1319,92 @@ def _audit_one_branch(
             f"branch `{branch}` protection check was forbidden — token scope is insufficient",
             location=loc,
             remediation=(
-                "Re-run with SCANNING_PAT or another token that has repository "
-                "Administration: read access so branch protection can be assessed."
+                "Re-run with a GitHub App installation token that has repository "
+                "Administration: read access so branch protection can be assessed. "
+                "A scoped SCANNING_PAT is a legacy fallback."
             ),
         ))
         return out
 
-    if status != 200 or not isinstance(body, dict):
+    if status not in (200, 404) or (status == 200 and (not isinstance(body, dict) or not body)):
         out.append(Finding("PS020", "error",
                            f"could not read protection for `{branch}` (status {status})",
                            location=loc))
         return out
 
-    # PS021 — required reviews
+    classic_protected = status == 200
+    if not classic_protected:
+        body = {}
+    rules, rules_status = _active_branch_rules(gh, owner, repo, branch_path)
+    if rules_status == 403:
+        return [Finding(
+            "PS020", "skip",
+            f"branch `{branch}` effective rules check was forbidden — token scope is insufficient",
+            location=loc,
+            remediation=(
+                "Ensure the audit token can read both classic branch protection and active "
+                "applicable branch rules. A repository-scoped GitHub App token is preferred; "
+                "SCANNING_PAT is the legacy fallback."
+            ),
+        )]
+    if rules is None:
+        return [Finding(
+            "PS020", "error",
+            f"could not read active protection rules for `{branch}` (status {rules_status}, invalid or unavailable response)",
+            location=loc,
+        )]
+
+    # This endpoint includes active inherited rules, but also repository lifecycle
+    # controls and automatic Copilot reviews, neither of which protects a branch.
+    rule_types = {rule["type"] for rule in rules}
+    has_branch_rules = any(
+        not kind.startswith("repository_") and kind != "copilot_code_review"
+        for kind in rule_types
+    )
+    if not classic_protected and not has_branch_rules:
+        return [Finding("PS020", want.severity,
+                        f"branch `{branch}` has no protection rules", location=loc)]
+
     reviews = body.get("required_pull_request_reviews") or {}
     actual_reviews = int(reviews.get("required_approving_review_count", 0))
+    checks = body.get("required_status_checks") or {}
+    has_checks = bool(checks.get("contexts") or checks.get("checks"))
+    allow_force = (body.get("allow_force_pushes") or {}).get("enabled", False)
+    force_restricted = (
+        classic_protected and not allow_force
+    ) or "non_fast_forward" in rule_types
+    sig = (
+        (body.get("required_signatures") or {}).get("enabled", False)
+        or "required_signatures" in rule_types
+    )
+    convo = (body.get("required_conversation_resolution") or {}).get("enabled", False)
+    for rule in rules:
+        kind = rule["type"]
+        if kind not in ("pull_request", "required_status_checks"):
+            continue
+        parameters = rule.get("parameters")
+        invalid = f"invalid {kind} parameters in active protection rules for `{branch}`"
+        if not isinstance(parameters, dict):
+            return [Finding("PS020", "error", invalid, location=loc)]
+        if kind == "pull_request":
+            count = parameters.get("required_approving_review_count")
+            resolution = parameters.get("required_review_thread_resolution", False)
+            if type(count) is not int or count < 0 or type(resolution) is not bool:
+                return [Finding("PS020", "error", invalid, location=loc)]
+            actual_reviews = max(actual_reviews, count)
+            convo = convo or resolution
+        else:
+            required = parameters.get("required_status_checks")
+            if not isinstance(required, list) or any(
+                not isinstance(check, dict)
+                or not isinstance(check.get("context"), str)
+                or not check["context"].strip()
+                for check in required
+            ):
+                return [Finding("PS020", "error", invalid, location=loc)]
+            has_checks = has_checks or bool(required)
+
+    # PS021 — required reviews
     if actual_reviews >= want.required_reviews:
         out.append(Finding("PS021", "pass",
                            f"required reviews: {actual_reviews} (>= {want.required_reviews})",
@@ -1222,9 +1417,8 @@ def _audit_one_branch(
         ))
 
     # PS022 — restrict force pushes
-    allow_force = (body.get("allow_force_pushes") or {}).get("enabled", False)
     if want.restrict_force_push:
-        if not allow_force:
+        if force_restricted:
             out.append(Finding("PS022", "pass",
                                "force pushes are restricted", location=loc))
         else:
@@ -1232,9 +1426,8 @@ def _audit_one_branch(
                                "force pushes are allowed", location=loc))
 
     # PS023 — required status checks
-    checks = body.get("required_status_checks") or {}
     if want.require_status_checks:
-        if checks:
+        if has_checks:
             out.append(Finding("PS023", "pass",
                                "required status checks are configured", location=loc))
         else:
@@ -1242,7 +1435,6 @@ def _audit_one_branch(
                                "no required status checks", location=loc))
 
     # PS024 — signed commits required
-    sig = (body.get("required_signatures") or {}).get("enabled", False)
     if want.require_signed_commits:
         if sig:
             out.append(Finding("PS024", "pass",
@@ -1252,7 +1444,6 @@ def _audit_one_branch(
                                "signed commits are NOT required", location=loc))
 
     # PS025 — conversation resolution
-    convo = (body.get("required_conversation_resolution") or {}).get("enabled", False)
     if want.require_conversation_resolution:
         if convo:
             out.append(Finding("PS025", "pass",

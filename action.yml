@@ -4,15 +4,14 @@
 # Licensed under Apache License 2.0
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-name: 'Blackout Secure Code Scanning Kit'
+name: "Blackout Secure Code Scanning Kit"
 # MP010: keep <= 125 chars; full feature list lives in README.md.
 description: >-
   Run secret/code scanners and posture audits, then upload a unified SARIF log to GitHub Advanced Security.
-author: 'Blackout Secure'
-
+author: "Blackout Secure"
 branding:
-  color: 'blue'
-  icon: 'shield'
+  color: "blue"
+  icon: "shield"
 
 # Composite Action orchestration:
 #
@@ -34,25 +33,25 @@ branding:
 inputs:
   # ----- Identification -----
   owner:
-    description: 'GitHub owner of the repo being scanned. Defaults to the workflow context.'
+    description: "GitHub owner of the repo being scanned. Defaults to the workflow context."
     required: false
-    default: ''
+    default: ""
   repo:
-    description: 'GitHub repo name being scanned. Defaults to the workflow context.'
+    description: "GitHub repo name being scanned. Defaults to the workflow context."
     required: false
-    default: ''
+    default: ""
   use_global_config:
     description: >-
       `auto` loads the organization-level global config when present.
       `true` requires it; `false` disables it.
     required: false
-    default: 'auto'
+    default: "auto"
   global_config_path:
     description: >-
       Organization-level config path. Loaded automatically when present,
       after marketplace defaults and before the repository config.
     required: false
-    default: '.github/blackout-secure-code-scanning-kit-global-config.yml'
+    default: ".github/blackout-secure-code-scanning-kit-global-config.yml"
   use_marketplace_config:
     description: >-
       `true` (default) applies the bundled marketplace baseline first, then
@@ -60,18 +59,18 @@ inputs:
       bundled baseline entirely and rely solely on your global/repository
       config (falling back to the dataclass defaults for anything unset).
     required: false
-    default: 'true'
+    default: "true"
   config:
     description: >-
       Repository config path. Defaults to `.github/bos-universal-config.json`,
       `.github/bos-universal-config.yml`, then legacy `.bos-scan.yml` discovery.
     required: false
-    default: ''
+    default: ""
 
   # ----- Authentication -----
   #
-  # Recommended caller pattern (prefers SCANNING_PAT when the org has set it,
-  # otherwise falls back to the workflow's GITHUB_TOKEN automatically):
+  # Standalone caller fallback pattern. Gatekeeper callers should pass a
+  # short-lived GitHub App installation token; SCANNING_PAT remains legacy:
   #
   #   - uses: blackoutsecure/bos-code-scanning-kit@v1
   #     with:
@@ -85,29 +84,28 @@ inputs:
   # the `github.token` fallback is applied at the step level instead.
   github_token:
     description: >-
-      GitHub token for the posture audit. Leave blank to use the workflow's
-      built-in GITHUB_TOKEN for baseline checks. For full posture coverage,
-      create a `SCANNING_PAT` secret and pass it here with
-      `github_token: <SCANNING_PAT-or-GITHUB_TOKEN>`.
-      The PAT lets the kit verify admin-gated controls such as secret scanning,
-      Dependabot alerts, and branch protection instead of reporting them as
-      skipped. Walkthrough: https://github.com/blackoutsecure/bos-code-scanning-kit#scanning_pat--advanced-posture-credentials-walkthrough
+      Token for the posture audit. Prefer a short-lived GitHub App installation
+      token with the required read scopes; Gatekeeper mints one automatically.
+      Leave blank to use the workflow's built-in GITHUB_TOKEN for baseline
+      checks. A scoped `SCANNING_PAT` is supported as a legacy fallback when an
+      App cannot be installed. Elevated credentials let the kit verify
+      admin-gated controls instead of reporting them as skipped.
     required: false
-    default: ''
+    default: ""
 
   # ----- Scope gates (off → skip an entire stage) -----
   enable_posture:
-    description: '`true` to run the posture audit step.'
+    description: "`true` to run the posture audit step."
     required: false
-    default: 'true'
+    default: "true"
   enable_scanners:
-    description: '`true` to run the bundled scanners (actionlint / gitleaks / shellcheck).'
+    description: "`true` to run the bundled scanners (actionlint / gitleaks / shellcheck)."
     required: false
-    default: 'true'
+    default: "true"
   enable_upload:
-    description: '`true` to upload the merged SARIF to GitHub Advanced Security.'
+    description: "`true` to upload the merged SARIF to GitHub Advanced Security."
     required: false
-    default: 'true'
+    default: "true"
   category:
     description: >-
       Code Scanning category for the SARIF upload. Override this when a repo
@@ -115,7 +113,7 @@ inputs:
       (e.g. a PR gate AND a release pipeline) so the two uploads don't
       collide under the same category and race/overwrite each other.
     required: false
-    default: 'bos-code-scanning-kit'
+    default: "bos-code-scanning-kit"
 
   # ----- Failure policy -----
   fail_on:
@@ -124,7 +122,7 @@ inputs:
       or any scanner reports a result. `never` — collect findings but
       always exit 0 (useful for first-time rollouts).
     required: false
-    default: 'fail'
+    default: "fail"
 
   # ----- Tuning -----
   http_timeout:
@@ -137,13 +135,13 @@ inputs:
       brief GitHub API latency spikes that otherwise surface as
       `PS*** error: HTTP 502` rows. Bare integer string; no unit.
     required: false
-    default: '20'
+    default: "20"
 
   # ----- Output -----
   sarif_output:
-    description: 'Path for the merged SARIF artefact.'
+    description: "Path for the merged SARIF artefact."
     required: false
-    default: 'bos-scan.sarif'
+    default: "bos-scan.sarif"
 
 outputs:
   quality_applicability:
@@ -152,13 +150,13 @@ outputs:
       apply to the checked-out repository and why.
     value: ${{ steps.detect.outputs.quality_applicability }}
   sarif_path:
-    description: 'Path to the merged SARIF file produced by the run.'
+    description: "Path to the merged SARIF file produced by the run."
     value: ${{ steps.merge.outputs.sarif_path }}
   posture_failures:
-    description: 'Number of FAIL findings from the posture audit.'
+    description: "Number of FAIL findings from the posture audit."
     value: ${{ steps.posture.outputs.failures }}
   recommendations_path:
-    description: 'Path to structured posture remediation recommendations.'
+    description: "Path to structured posture remediation recommendations."
     value: ${{ steps.posture.outputs.recommendations_path }}
   outcome:
     description: >-
@@ -179,7 +177,7 @@ runs:
     - name: Set up Python
       uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
       with:
-        python-version: '3.12'
+        python-version: "3.12"
 
     - name: Install bos-code-scanning-kit
       shell: bash
@@ -310,20 +308,32 @@ runs:
             ;;
         esac
         AL_TARBALL="actionlint_${AL_VERSION}_linux_${al_arch}.tar.gz"
-        curl -sSLo /tmp/actionlint.tar.gz \
-          "https://github.com/rhysd/actionlint/releases/download/v${AL_VERSION}/${AL_TARBALL}"
-        tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+        download_exit=0
+        if ! curl -sSLo /tmp/actionlint.tar.gz \
+          "https://github.com/rhysd/actionlint/releases/download/v${AL_VERSION}/${AL_TARBALL}"; then
+          download_exit=1
+        fi
+        if [[ "${download_exit}" -eq 0 ]]; then
+          if ! tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint; then
+            download_exit=1
+          fi
+        fi
         # Run with SARIF output (actionlint has built-in SARIF since v1.7).
         # `|| true` because we collect findings even on non-zero so the
         # merge step always runs.
-        /tmp/actionlint -format '{{sarif .}}' \
-          > "${GITHUB_WORKSPACE}/bos-scan-actionlint.sarif" 2>/dev/null || true
+        if [[ "${download_exit}" -eq 0 ]]; then
+          /tmp/actionlint -format '{{sarif .}}' \
+            > "${GITHUB_WORKSPACE}/bos-scan-actionlint.sarif" 2>/dev/null || true
+        fi
         # If the template isn't supported in this version, fall back to
-        # a minimal empty SARIF so the merge step doesn't break.
+        # a minimal empty SARIF so the merge step doesn't break. Record
+        # this as an execution failure so the summary cannot call it clean.
         if ! head -c1 "${GITHUB_WORKSPACE}/bos-scan-actionlint.sarif" | grep -q '{'; then
           printf '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"actionlint"}}, "results":[]}]}\n' \
             > "${GITHUB_WORKSPACE}/bos-scan-actionlint.sarif"
+          download_exit=1
         fi
+        echo "exit_code=${download_exit}" >> "${GITHUB_OUTPUT}"
 
     # ----- 3b. gitleaks (secrets) ---------------------------------------
     - id: gitleaks
@@ -341,22 +351,38 @@ runs:
             gl_arch=x64
             ;;
         esac
-        curl -sSLo /tmp/gitleaks.tar.gz \
-          "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VERSION}/gitleaks_${GL_VERSION}_linux_${gl_arch}.tar.gz"
-        tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
-        chmod +x /tmp/gitleaks
+        download_exit=0
+        if ! curl -sSLo /tmp/gitleaks.tar.gz \
+          "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VERSION}/gitleaks_${GL_VERSION}_linux_${gl_arch}.tar.gz"; then
+          download_exit=1
+        fi
+        if [[ "${download_exit}" -eq 0 ]]; then
+          if ! tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks; then
+            download_exit=1
+          fi
+        fi
+        if [[ "${download_exit}" -eq 0 ]]; then
+          if ! chmod +x /tmp/gitleaks; then
+            download_exit=1
+          fi
+        fi
         # `detect` over the working tree — no `--no-git` so historical
         # blobs are scanned where available.
-        /tmp/gitleaks detect \
-          --source "${GITHUB_WORKSPACE}" \
-          --report-format sarif \
-          --report-path  "${GITHUB_WORKSPACE}/bos-scan-gitleaks.sarif" \
-          --no-banner --exit-code 0 || true
-        # Guarantee a SARIF file exists.
+        if [[ "${download_exit}" -eq 0 ]]; then
+          /tmp/gitleaks detect \
+            --source "${GITHUB_WORKSPACE}" \
+            --report-format sarif \
+            --report-path  "${GITHUB_WORKSPACE}/bos-scan-gitleaks.sarif" \
+            --no-banner --exit-code 0 || download_exit=$?
+        fi
+        # Guarantee a SARIF file exists while preserving the failed
+        # execution state for the deferred enforcement step.
         if [[ ! -s "${GITHUB_WORKSPACE}/bos-scan-gitleaks.sarif" ]]; then
           printf '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks"}}, "results":[]}]}\n' \
             > "${GITHUB_WORKSPACE}/bos-scan-gitleaks.sarif"
+          download_exit=1
         fi
+        echo "exit_code=${download_exit}" >> "${GITHUB_OUTPUT}"
 
     # ----- 3c. shellcheck (only if shell scripts detected) --------------
     - id: shellcheck
@@ -377,8 +403,11 @@ runs:
             sc_arch=x86_64
             ;;
         esac
-        curl -sSLo /tmp/shellcheck.tar.xz \
-          "https://github.com/koalaman/shellcheck/releases/download/v${SC_VERSION}/shellcheck-v${SC_VERSION}.linux.${sc_arch}.tar.xz"
+        download_exit=0
+        if ! curl -sSLo /tmp/shellcheck.tar.xz \
+          "https://github.com/koalaman/shellcheck/releases/download/v${SC_VERSION}/shellcheck-v${SC_VERSION}.linux.${sc_arch}.tar.xz"; then
+          download_exit=1
+        fi
         # Extract via Python's stdlib `lzma` + `tarfile` rather than
         # `tar -xJf`. The shellcheck release tarballs are only published
         # in `.tar.xz` form, and minimal / self-hosted runners (e.g.
@@ -390,7 +419,8 @@ runs:
         # further down already requires. Honors the explicit
         # "avoids `sudo apt-get` ... fails on minimal / self-hosted
         # / non-Debian runners" design intent stated above.
-        python3 - <<'PY'
+        if [[ "${download_exit}" -eq 0 ]]; then
+        if ! python3 - <<'PY'; then
         import tarfile
         with tarfile.open("/tmp/shellcheck.tar.xz", "r:xz") as tf:
             try:
@@ -404,17 +434,34 @@ runs:
                 # release from a pinned tag — safe to extract as-is.
                 tf.extractall("/tmp")
         PY
+          download_exit=1
+        fi
+        fi
         SHELLCHECK="/tmp/shellcheck-v${SC_VERSION}/shellcheck"
-        chmod +x "${SHELLCHECK}"
+        if [[ "${download_exit}" -eq 0 ]]; then
+          if ! chmod +x "${SHELLCHECK}"; then
+            download_exit=1
+          fi
+        fi
         # Collect findings as JSON, then convert to SARIF via a tiny
         # Python helper (keeps us free of extra dependencies).
         cd "${GITHUB_WORKSPACE}"
-        find . -type f \( -name '*.sh' -o -name '*.bash' \) \
-          -not -path './.git/*' \
-          -not -path './node_modules/*' \
-          -not -path './vendor/*' \
-          -print0 \
-          | xargs -0 -r "${SHELLCHECK}" -f json 2>/dev/null > /tmp/shellcheck.json || true
+        if [[ "${download_exit}" -eq 0 ]]; then
+          set +e
+          find . -type f \( -name '*.sh' -o -name '*.bash' \) \
+            -not -path './.git/*' \
+            -not -path './node_modules/*' \
+            -not -path './vendor/*' \
+            -print0 \
+            | xargs -0 -r "${SHELLCHECK}" -f json 2>/dev/null > /tmp/shellcheck.json
+          scan_exit=${PIPESTATUS[1]}
+          set -e
+          # Exit 1 denotes ordinary ShellCheck findings. Larger values
+          # mean the tool could not execute or process its input.
+          if [[ "${scan_exit}" -gt 1 ]]; then
+            download_exit="${scan_exit}"
+          fi
+        fi
         python3 - <<'PY'
         import json
         import pathlib
@@ -459,6 +506,11 @@ runs:
         pathlib.Path("bos-scan-shellcheck.sarif").write_text(
             json.dumps(sarif, indent=2) + "\n")
         PY
+        if [[ "${download_exit}" -ne 0 ]]; then
+          echo "exit_code=${download_exit}" >> "${GITHUB_OUTPUT}"
+        else
+          echo "exit_code=0" >> "${GITHUB_OUTPUT}"
+        fi
 
     # ----- 4. Merge every available SARIF into one upload artefact ------
     - id: merge
@@ -519,6 +571,9 @@ runs:
         TOKEN_INPUT_SUPPLIED: ${{ inputs.github_token != '' && 'true' || 'false' }}
         SARIF_PATH: ${{ steps.merge.outputs.sarif_path }}
         POSTURE_EXIT_CODE: ${{ steps.posture.outputs.exit_code }}
+        ACTIONLINT_EXIT_CODE: ${{ steps.actionlint.outputs.exit_code }}
+        GITLEAKS_EXIT_CODE: ${{ steps.gitleaks.outputs.exit_code }}
+        SHELLCHECK_EXIT_CODE: ${{ steps.shellcheck.outputs.exit_code }}
         GITHUB_TOKEN: ${{ inputs.github_token || github.token }}
         CONFIG_PATH: ${{ inputs.config }}
         GLOBAL_CONFIG_PATH: ${{ inputs.global_config_path }}
@@ -541,6 +596,11 @@ runs:
         sys.modules["bos_code_scanning_config"] = config_module
         config_spec.loader.exec_module(config_module)
         resolve_config = config_module.resolve
+
+        import redaction as redaction_module
+
+        # Default-on, so a later config-resolution failure still redacts.
+        redactor = redaction_module.build()
 
         def md_escape(value):
             return str(value).replace("|", "\\|").replace("\n", " ")
@@ -612,10 +672,10 @@ runs:
           return rows
 
         scanners = [
-            ("Posture audit", "bos-scan-posture.sarif",    os.environ.get("ENABLE_POSTURE")  == "true"),
-            ("actionlint",    "bos-scan-actionlint.sarif", os.environ.get("ENABLE_SCANNERS") == "true"),
-            ("gitleaks",      "bos-scan-gitleaks.sarif",   os.environ.get("ENABLE_SCANNERS") == "true"),
-            ("shellcheck",    "bos-scan-shellcheck.sarif", os.environ.get("ENABLE_SCANNERS") == "true"),
+          ("Posture audit", "bos-scan-posture.sarif",    os.environ.get("ENABLE_POSTURE")  == "true", os.environ.get("POSTURE_EXIT_CODE", "")),
+          ("actionlint",    "bos-scan-actionlint.sarif", os.environ.get("ENABLE_SCANNERS") == "true", os.environ.get("ACTIONLINT_EXIT_CODE", "")),
+          ("gitleaks",      "bos-scan-gitleaks.sarif",   os.environ.get("ENABLE_SCANNERS") == "true", os.environ.get("GITLEAKS_EXIT_CODE", "")),
+          ("shellcheck",    "bos-scan-shellcheck.sarif", os.environ.get("ENABLE_SCANNERS") == "true", os.environ.get("SHELLCHECK_EXIT_CODE", "")),
         ]
 
         def counts(path):
@@ -659,7 +719,7 @@ runs:
           else:
             posture_config_error = f"posture exited {posture_exit_code} with no captured error message"
 
-        for label, name, scanner_enabled in scanners:
+        for label, name, scanner_enabled, scanner_exit_code in scanners:
             p = pathlib.Path(name)
             if not scanner_enabled:
                 rows.append((label, "skipped", "stage disabled"))
@@ -673,12 +733,18 @@ runs:
                 any_err = True
                 any_find = True
                 continue
+            if label != "Posture audit" and scanner_exit_code not in ("", "0"):
+                rows.append((label, "failure", f"scanner setup or execution failed (exit {scanner_exit_code})"))
+                any_err = True
+                any_find = True
+                continue
             if not p.exists() or p.stat().st_size == 0:
                 rows.append((label, "skipped", "no SARIF produced"))
                 continue
             c = counts(p)
             if c is None:
                 rows.append((label, "warn", "SARIF unreadable"))
+                any_find = True
                 continue
             e, w, n = c
             if e:
@@ -759,11 +825,11 @@ runs:
            f"`{os.environ.get('CATEGORY') or 'bos-code-scanning-kit'}`; path: `{sarif_path}`."),
             ("Failure policy", f"`{fail_on}`", "`fail` blocks on failure findings; `never` keeps the run advisory."),
             ("Token mode", token_mode, token_capability),
-            ("Observed posture coverage", observed_coverage, "Use `SCANNING_PAT` if admin-gated checks are skipped."),
+            ("Observed posture coverage", observed_coverage, "Use a GitHub App installation token if admin-gated checks are skipped; `SCANNING_PAT` is a legacy fallback."),
         ]
 
         all_annotations = []
-        for source, sarif_name, stage_enabled in scanners:
+        for source, sarif_name, stage_enabled, _scanner_exit_code in scanners:
             if stage_enabled:
                 all_annotations.extend(sarif_results(source, sarif_name))
 
@@ -782,7 +848,7 @@ runs:
                 "source": "Posture audit",
                 "rule_id": finding.get("rule_id", "unknown"),
                 "severity": finding.get("severity", "warn"),
-                "location": finding.get("location") or "—",
+                "location": finding.get("location") or "repository",
                 "message": finding.get("message") or "No message provided.",
                 "recommendation": finding.get("remediation") or "Review and remediate this posture control.",
             })
@@ -801,6 +867,11 @@ runs:
             global_config_path=os.environ.get("GLOBAL_CONFIG_PATH") or None,
             use_global_config=use_global_value,
             use_marketplace_config=use_marketplace_value,
+          )
+          redactor = redaction_module.build(
+            enabled=resolved_config.redaction.enabled,
+            placeholder=resolved_config.redaction.placeholder,
+            extra_patterns=resolved_config.redaction.extra_patterns,
           )
           remediation = resolved_config.remediation
           if remediation.enable_ai_findings_summary:
@@ -823,6 +894,28 @@ runs:
           ("AI triage summary", ai_status,
            "Uses GitHub Models when available; configure or disable it in layered remediation settings.")
         )
+        config_rows.append(
+          ("Report redaction", "enabled" if redactor.enabled else "disabled",
+           "Credential-shaped text in logs, summaries, and uploaded reports is replaced with a placeholder. "
+           "SARIF keeps full fidelity for the permission-gated Security tab.")
+        )
+
+        # Redact every publicly readable surface. SARIF is deliberately
+        # excluded: it lands in code scanning, which is permission gated.
+        if redactor.enabled:
+          rows = [(label, result, redactor.redact(detail)) for label, result, detail in rows]
+          for collection in (all_annotations, scanner_annotations, attention_rows):
+            for entry in collection:
+              entry["message"] = redactor.redact(entry.get("message", ""))
+              entry["recommendation"] = redactor.redact(entry.get("recommendation", ""))
+          for bucket in (posture_passed, posture_skipped):
+            for entry in bucket:
+              entry["message"] = redactor.redact(entry.get("message", ""))
+          for skip_entry in skips:
+            skip_entry["message"] = redactor.redact(skip_entry.get("message", ""))
+          verdict = redactor.redact(verdict)
+          if ai_summary:
+            ai_summary = redactor.redact(ai_summary)
 
         report_recommendations = []
         if any(r["severity"] in ("error", "fail") for r in attention_rows) or any(r["severity"] == "error" for r in all_annotations):
@@ -830,7 +923,7 @@ runs:
         if scanner_annotations:
             report_recommendations.append("Review scanner annotations in the SARIF upload and either remediate or document accepted risk.")
         if skips:
-            report_recommendations.append("Provision `SCANNING_PAT` to convert Not Assessed posture checks into evidence-backed pass/warn/fail results.")
+            report_recommendations.append("Install the GitHub App with the required read scopes to convert Not Assessed posture checks into evidence-backed pass/warn/fail results. `SCANNING_PAT` is a legacy fallback.")
         if not report_recommendations:
             report_recommendations.append("No immediate remediation is required by the configured controls; keep this report with the release evidence trail.")
 
@@ -942,7 +1035,7 @@ runs:
                 fh.write("\n### Findings requiring attention\n\n")
                 write_table(
                     fh,
-                    ["Source", "Rule", "Severity", "Location", "Evidence", "Recommended remediation"],
+                  ["Source", "Rule", "Severity", "Scope / location", "Evidence", "Recommended remediation"],
                     attention_rows,
                     lambda r: [r["source"], f"`{r['rule_id']}`", f"{severity_badge.get(r['severity'], 'ℹ️')} **{r['severity']}**", r["location"], r["message"], r["recommendation"]],
                     "No failing, warning, or scanner annotation rows were found.",
@@ -961,9 +1054,9 @@ runs:
                 fh.write("\n<details open>\n<summary>Passed posture controls</summary>\n\n")
                 write_table(
                     fh,
-                    ["Rule", "Location", "Control", "Evidence"],
+                  ["Rule", "Scope", "Control", "Evidence"],
                     posture_passed,
-                    lambda f: [f"`{f.get('rule_id', 'unknown')}`", f.get("location") or "—", f.get("title") or "Control passed", f.get("message") or "Passed."],
+                  lambda f: [f"`{f.get('rule_id', 'unknown')}`", f.get("location") or "repository", f.get("title") or "Control passed", f.get("message") or "Passed."],
                     "No passed posture controls were recorded. If posture was disabled, enable it to collect pass evidence.",
                 )
                 fh.write("\n</details>\n")
@@ -977,20 +1070,20 @@ runs:
                         "are shown here (not as failures) so reviewers know "
                         "what was *not* audited.\n\n"
                     )
-                    fh.write("| Rule | Reason | Location |\n")
+                    fh.write("| Rule | Reason | Scope |\n")
                     fh.write("|---|---|---|\n")
                     for s in skips:
                         rid = s.get("rule_id", "?")
                         msg = (s.get("message") or "").replace("|", "\\|")
-                        loc = (s.get("location") or "—").replace("|", "\\|")
+                        loc = (s.get("location") or "repository").replace("|", "\\|")
                         fh.write(f"| `{rid}` | {msg} | {loc} |\n")
                 elif posture_skipped:
                     fh.write("\n### Not assessed checks\n\n")
                     write_table(
                         fh,
-                        ["Rule", "Location", "Reason"],
+                      ["Rule", "Scope", "Reason"],
                         posture_skipped,
-                        lambda f: [f"`{f.get('rule_id', 'unknown')}`", f.get("location") or "—", f.get("message") or "Skipped."],
+                      lambda f: [f"`{f.get('rule_id', 'unknown')}`", f.get("location") or "repository", f.get("message") or "Skipped."],
                         "No posture checks were skipped.",
                     )
                 else:
@@ -1005,21 +1098,21 @@ runs:
                         "rows into real `pass`, `warn`, or `fail` results:\n\n"
                     )
                     fh.write(
-                        "1. Create a repository or organization secret named "
-                        "`SCANNING_PAT`.\n"
+                        "1. Install a GitHub App with the required read permissions "
+                        "for the repository.\n"
                     )
                     fh.write(
-                        "2. Use a classic PAT with `repo`, or a fine-grained "
-                        "PAT with Administration, Security events, and Metadata "
-                        "read access for this repository.\n"
+                        "2. Mint an installation token in the calling workflow and "
+                        "pass it through `github_token`.\n"
                     )
                     fh.write(
-                        "3. Pass it to the kit with `github_token: <SCANNING_PAT-or-GITHUB_TOKEN>`.\n\n"
+                        "3. If an App cannot be installed, use a scoped `SCANNING_PAT` "
+                        "as the legacy fallback.\n\n"
                     )
                     fh.write(
-                        "Follow the official walkthrough in the "
+                        "Follow the credential guidance in the "
                         "[Blackout Secure Code Scanning Kit README]"
-                        "(https://github.com/blackoutsecure/bos-code-scanning-kit#scanning_pat--advanced-posture-credentials-walkthrough).\n"
+                        "(https://github.com/blackoutsecure/bos-code-scanning-kit#github-app-preferred-and-scanning_pat-legacy-fallback--posture-credentials).\n"
                     )
 
                 fh.write("\n### Recommendations\n\n")

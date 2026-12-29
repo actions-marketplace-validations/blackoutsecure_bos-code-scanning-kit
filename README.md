@@ -72,7 +72,7 @@ required reviews, and CODEOWNERS for every branch you care about.
     - [Version pinning](#version-pinning)
   - [⚙️ Action inputs](#️-action-inputs)
   - [📤 Action outputs](#-action-outputs)
-  - [🔒 SCANNING_PAT — advanced posture credentials walkthrough](#-scanning_pat--advanced-posture-credentials-walkthrough)
+  - [🔒 GitHub App (preferred) and SCANNING_PAT (legacy fallback)](#-github-app-preferred-and-scanning_pat-legacy-fallback--posture-credentials)
   - [Posture rule reference](#posture-rule-reference)
     - [LD001-LD004 — dependency licences](#ld001-ld004--dependency-licences)
   - [🧪 Supported code scanning](#-supported-code-scanning)
@@ -90,12 +90,12 @@ required reviews, and CODEOWNERS for every branch you care about.
 
 - GitHub-hosted Linux runner (`ubuntu-latest` or newer) — the kit
   installs Python 3.12 via `actions/setup-python@v6.2.0` automatically.
-- For the **posture audit**: a token with `repo` scope. The default
+- For the **posture audit**: prefer a short-lived GitHub App installation token
+  with the required read scopes. The default
   `${{ secrets.GITHUB_TOKEN }}` is enough for the code-scanning probe
   (`PS001`). Secret-scanning (`PS002`), Dependabot (`PS003`), and
-  branch-protection probes (`PS020`-`PS025`) require a PAT — see
-  [🔒 SCANNING_PAT — advanced posture credentials walkthrough](#-scanning_pat--advanced-posture-credentials-walkthrough)
-  for the full tick / don't-tick checklist (classic and fine-grained).
+  branch-protection probes (`PS020`-`PS025`) need elevated read access — see
+  [🔒 GitHub App (preferred) and SCANNING_PAT (legacy fallback)](#-github-app-preferred-and-scanning_pat-legacy-fallback--posture-credentials).
 - For the **SARIF upload**: `security-events: write` in your workflow
   `permissions:` block.
 - For the **dependency licence rules** (`LD001`-`LD004`): the dependency
@@ -131,11 +131,9 @@ jobs:
 
       - uses: blackoutsecure/bos-code-scanning-kit@v1
         with:
-          # Prefer SCANNING_PAT when the org/repo has set it (unlocks
-          # PS002 / PS003 / PS020-PS025); otherwise fall back to the
-          # workflow's built-in GITHUB_TOKEN (PS001 only — the other
-          # posture rules emit `skip` rows). See § 'SCANNING_PAT —
-          # advanced posture credentials' below for the PAT recipe.
+          # Prefer a GitHub App installation token (the Gatekeeper mints one
+          # automatically) to unlock PS002 / PS003 / PS020-PS025. The PAT
+          # expression below remains a legacy fallback for standalone use.
           github_token: ${{ secrets.SCANNING_PAT || secrets.GITHUB_TOKEN }}
 ```
 
@@ -174,12 +172,10 @@ environment variables such as `OPENAI_API_KEY` and
 `OPENAI_API_ENDPOINT`. Keep credentials in Actions secrets or the runner
 environment; never commit them to config files.
 
-> The `secrets.SCANNING_PAT || secrets.GITHUB_TOKEN` form is safe to
-> ship before you've created the PAT — when the secret is unset, the
-> expression evaluates to `secrets.GITHUB_TOKEN` and the kit runs in
-> baseline mode (PS001 only). Adding `SCANNING_PAT` at the org/repo
-> level later upgrades every consuming workflow automatically with no
-> code changes.
+> Gatekeeper callers use a short-lived GitHub App installation token first.
+> The `secrets.SCANNING_PAT || secrets.GITHUB_TOKEN` form remains safe for
+> standalone workflows when an App is unavailable: an unset PAT falls back to
+> baseline `GITHUB_TOKEN` coverage.
 
 ### Version pinning
 
@@ -200,24 +196,22 @@ the `commit` field of the GitHub Release JSON.
 ## ⚙️ Action inputs
 
 <!-- BEGIN action-inputs -->
-
-| Input                    | Default                                                       | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------ | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `owner`                  | _(none)_                                                      | GitHub owner of the repo being scanned. Defaults to the workflow context.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `repo`                   | _(none)_                                                      | GitHub repo name being scanned. Defaults to the workflow context.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `use_global_config`      | `auto`                                                        | `auto` loads the organization-level global config when present. `true` requires it; `false` disables it.                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `global_config_path`     | `.github/blackout-secure-code-scanning-kit-global-config.yml` | Organization-level config path. Loaded automatically when present, after marketplace defaults and before the repository config.                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `use_marketplace_config` | `true`                                                        | `true` (default) applies the bundled marketplace baseline first, then layers global/repository config on top. Set `false` to skip the bundled baseline entirely and rely solely on your global/repository config (falling back to the dataclass defaults for anything unset).                                                                                                                                                                                                                                                         |
-| `config`                 | _(none)_                                                      | Repository config path. Defaults to `.github/bos-universal-config.json`, `.github/bos-universal-config.yml`, then legacy `.bos-scan.yml` discovery.                                                                                                                                                                                                                                                                                                                                                                                   |
-| `github_token`           | _(none)_                                                      | GitHub token for the posture audit. Leave blank to use the workflow's built-in GITHUB_TOKEN for baseline checks. For full posture coverage, create a `SCANNING_PAT` secret and pass it here with `github_token: <SCANNING_PAT-or-GITHUB_TOKEN>`. The PAT lets the kit verify admin-gated controls such as secret scanning, Dependabot alerts, and branch protection instead of reporting them as skipped. Walkthrough: https://github.com/blackoutsecure/bos-code-scanning-kit#scanning_pat--advanced-posture-credentials-walkthrough |
-| `enable_posture`         | `true`                                                        | `true` to run the posture audit step.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `enable_scanners`        | `true`                                                        | `true` to run the bundled scanners (actionlint / gitleaks / shellcheck).                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `enable_upload`          | `true`                                                        | `true` to upload the merged SARIF to GitHub Advanced Security.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `category`               | `bos-code-scanning-kit`                                       | Code Scanning category for the SARIF upload. Override this when a repo runs the kit from more than one caller workflow for the same commit (e.g. a PR gate AND a release pipeline) so the two uploads don't collide under the same category and race/overwrite each other.                                                                                                                                                                                                                                                            |
-| `fail_on`                | `fail`                                                        | `fail` (default) — exit non-zero if posture has any FAIL findings or any scanner reports a result. `never` — collect findings but always exit 0 (useful for first-time rollouts).                                                                                                                                                                                                                                                                                                                                                     |
-| `http_timeout`           | `20`                                                          | Per-request HTTP timeout (seconds) for the posture audit's GitHub REST calls. Default `20`. Each probe is independent, so the practical upper bound on a posture run is roughly `http_timeout` \* number-of-probes (~10 on a baseline scan). Bump on self-hosted runners with slow egress, or to ride out brief GitHub API latency spikes that otherwise surface as `PS*** error: HTTP 502` rows. Bare integer string; no unit.                                                                                                       |
-| `sarif_output`           | `bos-scan.sarif`                                              | Path for the merged SARIF artefact.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-
+| Input | Default | Description |
+| --- | --- | --- |
+| `owner` | _(none)_ | GitHub owner of the repo being scanned. Defaults to the workflow context. |
+| `repo` | _(none)_ | GitHub repo name being scanned. Defaults to the workflow context. |
+| `use_global_config` | `auto` | `auto` loads the organization-level global config when present. `true` requires it; `false` disables it. |
+| `global_config_path` | `.github/blackout-secure-code-scanning-kit-global-config.yml` | Organization-level config path. Loaded automatically when present, after marketplace defaults and before the repository config. |
+| `use_marketplace_config` | `true` | `true` (default) applies the bundled marketplace baseline first, then layers global/repository config on top. Set `false` to skip the bundled baseline entirely and rely solely on your global/repository config (falling back to the dataclass defaults for anything unset). |
+| `config` | _(none)_ | Repository config path. Defaults to `.github/bos-universal-config.json`, `.github/bos-universal-config.yml`, then legacy `.bos-scan.yml` discovery. |
+| `github_token` | _(none)_ | Token for the posture audit. Prefer a short-lived GitHub App installation token with the required read scopes; Gatekeeper mints one automatically. Leave blank to use the workflow's built-in GITHUB_TOKEN for baseline checks. A scoped `SCANNING_PAT` is supported as a legacy fallback when an App cannot be installed. Elevated credentials let the kit verify admin-gated controls instead of reporting them as skipped. |
+| `enable_posture` | `true` | `true` to run the posture audit step. |
+| `enable_scanners` | `true` | `true` to run the bundled scanners (actionlint / gitleaks / shellcheck). |
+| `enable_upload` | `true` | `true` to upload the merged SARIF to GitHub Advanced Security. |
+| `category` | `bos-code-scanning-kit` | Code Scanning category for the SARIF upload. Override this when a repo runs the kit from more than one caller workflow for the same commit (e.g. a PR gate AND a release pipeline) so the two uploads don't collide under the same category and race/overwrite each other. |
+| `fail_on` | `fail` | `fail` (default) — exit non-zero if posture has any FAIL findings or any scanner reports a result. `never` — collect findings but always exit 0 (useful for first-time rollouts). |
+| `http_timeout` | `20` | Per-request HTTP timeout (seconds) for the posture audit's GitHub REST calls. Default `20`. Each probe is independent, so the practical upper bound on a posture run is roughly `http_timeout` * number-of-probes (~10 on a baseline scan). Bump on self-hosted runners with slow egress, or to ride out brief GitHub API latency spikes that otherwise surface as `PS*** error: HTTP 502` rows. Bare integer string; no unit. |
+| `sarif_output` | `bos-scan.sarif` | Path for the merged SARIF artefact. |
 <!-- END action-inputs -->
 
 > The table above is auto-generated from `action.yml` by
@@ -227,15 +221,13 @@ the `commit` field of the GitHub Release JSON.
 ## 📤 Action outputs
 
 <!-- BEGIN action-outputs -->
-
-| Output                  | Description                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `quality_applicability` | JSON object describing whether Node, Python, and Shell quality gates apply to the checked-out repository and why.                                                                                                                                                                                                                                                                                                                     |
-| `sarif_path`            | Path to the merged SARIF file produced by the run.                                                                                                                                                                                                                                                                                                                                                                                    |
-| `posture_failures`      | Number of FAIL findings from the posture audit.                                                                                                                                                                                                                                                                                                                                                                                       |
-| `recommendations_path`  | Path to structured posture remediation recommendations.                                                                                                                                                                                                                                                                                                                                                                               |
-| `outcome`               | Severity-tier verdict for the run: `success` (no findings at any level), `warn` (only warning/note-level findings — nothing the enforcement policy would block on), or `failure` (at least one error-level finding from the posture audit or any scanner). Reflects severity only — it does NOT change based on `fail_on`, so callers can gate pipelines on the verdict independently of whether the kit step itself exited non-zero. |
-
+| Output | Description |
+| --- | --- |
+| `quality_applicability` | JSON object describing whether Node, Python, and Shell quality gates apply to the checked-out repository and why. |
+| `sarif_path` | Path to the merged SARIF file produced by the run. |
+| `posture_failures` | Number of FAIL findings from the posture audit. |
+| `recommendations_path` | Path to structured posture remediation recommendations. |
+| `outcome` | Severity-tier verdict for the run: `success` (no findings at any level), `warn` (only warning/note-level findings — nothing the enforcement policy would block on), or `failure` (at least one error-level finding from the posture audit or any scanner). Reflects severity only — it does NOT change based on `fail_on`, so callers can gate pipelines on the verdict independently of whether the kit step itself exited non-zero. |
 <!-- END action-outputs -->
 
 ### Structured recommendations
@@ -263,15 +255,17 @@ recommendations across runs. The kit does not invent or apply patches;
 provided. Consumers should default to notify-only behavior and must not create
 a PR from recommendation prose alone.
 
-## 🔒 SCANNING_PAT — advanced posture credentials walkthrough
+## 🔒 GitHub App (preferred) and SCANNING_PAT (legacy fallback) — posture credentials
 
 The posture audit can run in two modes:
 
 - `secrets.GITHUB_TOKEN` gives baseline visibility. It can confirm the
   code-scanning surface, but GitHub blocks several admin-level posture
   checks from that token.
-- `secrets.SCANNING_PAT` gives full posture coverage when you grant the
-  required repository access and pass it through the action input.
+- A GitHub App installation token is the preferred way to grant the required
+  repository access. The Gatekeeper mints and passes this token automatically.
+- `secrets.SCANNING_PAT` remains a legacy fallback when an installable GitHub
+  App is not available.
 
 Use this caller pattern in the workflow that runs the kit:
 
@@ -283,21 +277,20 @@ with:
 With only `GITHUB_TOKEN`, checks that require admin-level visibility
 (for example secret scanning, Dependabot alerts, and branch protection)
 may appear as `skip` / `Not Assessed` rows. That means the kit could not
-collect enough evidence for a real verdict. Adding `SCANNING_PAT`
-upgrades those rows to real `pass`, `warn`, or `fail` evaluations.
+collect enough evidence for a real verdict. Passing a GitHub App installation
+token upgrades those rows to real `pass`, `warn`, or `fail` evaluations.
 
 Walkthrough:
 
-1. Create a PAT for the repositories you want to audit.
-2. Preferred: use a fine-grained PAT scoped only to the selected repos.
-3. Grant the PAT read access for repository metadata plus the security
-   and administration surfaces needed by posture checks.
-4. Fallback: use a classic PAT with `repo` scope.
-5. Store the token as an Actions secret named `SCANNING_PAT` at the org
-   or repository level.
-6. Pass the token with `github_token: ${{ secrets.SCANNING_PAT || secrets.GITHUB_TOKEN }}`.
-7. Re-run the workflow and confirm previously skipped rows now show
+1. Install a GitHub App on the repositories you want to audit.
+2. Grant it read access to repository metadata, secret-scanning alerts,
+   Dependabot alerts, and repository administration.
+3. Mint an installation token in the calling workflow and pass it with
+   `github_token: ${{ steps.security-app.outputs.token }}`.
+4. Re-run the workflow and confirm previously skipped rows now show
    `pass`, `warn`, or `fail`.
+5. Only when an App cannot be installed, use a fine-grained `SCANNING_PAT`
+   scoped to the selected repositories with the same read permissions.
 
 ## Posture rule reference
 
@@ -334,6 +327,26 @@ Severities can be overridden per rule in any global or repository config tier.
 
 `PS000` is reserved for tooling errors (e.g. missing token) and is
 always emitted at `error` severity.
+
+### PS020-PS025 — effective branch protection
+
+Branch checks combine classic protection with all pages of GitHub's
+[active applicable branch rules](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch),
+including inherited organization and enterprise rules. Disabled and evaluation-only
+rulesets are not returned by that endpoint. Repository lifecycle rules and automatic
+Copilot review rules do not, by themselves, establish branch protection.
+
+The strongest review-count requirement wins; counts are not added together.
+Non-empty required status checks, signed-commit requirements, and conversation
+resolution can come from either source. Force pushes are restricted by classic
+protection or an applicable `non_fast_forward` rule; a ruleset's mere presence
+does not imply that restriction. Actor-specific bypass allowances are not changed
+or evaluated by these checks.
+
+A missing classic protection object is not proof that the branch is unprotected.
+Forbidden access leaves the branch **Not Assessed**. Unavailable endpoints,
+malformed rule data, and client failures remain explicit errors rather than
+falling back to a passing partial assessment. Both sources must be readable.
 
 ### LD001-LD004 — dependency licences
 
@@ -570,6 +583,9 @@ posture:
     require_pinned_actions: warn # PS012 - fail | warn | skip
     allow_tag_pin: [] # owner/repo entries exempted from PS012 (e.g. ['actions/checkout'])
     detect_msdo: skip
+    # auto detects only a checked-in MSDO action. Microsoft Defender for Cloud
+    # agentless coverage is external, so declare it explicitly after onboarding.
+    msdo_coverage: auto # auto | action | codeless (agentless)
 
   branches:
     main:
@@ -598,7 +614,41 @@ remediation:
   enable_ai_findings_summary: true # false disables all model calls
   ai_findings_summary_provider: auto # auto | none | github-models | external name
   local_heuristic_fallback: true
+  auto_enable_secret_scanning: false # explicit opt-in; requires an entitled repo + Administration: write
+
+redaction:
+  enabled: true # replace credential-shaped text in reports and logs
+  placeholder: "***"
+  extra_patterns: [] # additional regexes, e.g. internal ticket or host formats
 ```
+
+### Report redaction
+
+On a public repository the run log, the job summary, and every uploaded
+artifact are readable by anyone. GitHub masks only the secrets it issued
+(repository and organization secrets) and does not mask artifacts at all, so
+a credential a scanner _discovers_ would otherwise be published verbatim.
+
+`redaction` is enabled by the bundled Marketplace baseline, so every consumer
+gets it without configuring anything. It applies to the console output, the
+job summary, the JSON report, and the recommendations sidecar. It is
+deliberately **not** applied to the SARIF uploaded to code scanning: those
+alerts are permission-gated, and a responder needs the unredacted evidence to
+triage. Redaction never changes a finding's severity, the audit verdict, or
+the exit code.
+
+`msdo_coverage: codeless` records that the organization uses Microsoft
+Defender for Cloud's **agentless code scanning (Preview)**. The kit cannot
+verify the external GitHub connector, repository scope, scanner selection, or
+scan freshness from a repository checkout, so confirm connector status and
+repository discovery in
+[Defender for Cloud](https://learn.microsoft.com/en-us/azure/defender-for-cloud/quickstart-onboard-github).
+Use `auto` when the kit should detect a checked-in
+`microsoft/security-devops-action` workflow instead; use `action` when
+in-pipeline, near-real-time feedback, build gating, binary/container coverage,
+or custom scanner configuration is required. Agentless scanning runs outside
+CI/CD, scans the default branch on a scheduled cadence, and cannot fail a
+workflow.
 
 Unknown keys are ignored so future kit versions and other sections in a
 universal config do not break existing callers. Set
@@ -613,6 +663,15 @@ GitHub Models uses `GITHUB_MODELS_TOKEN` when present, otherwise the workflow
 and `GITHUB_MODELS_MODEL`. Add the workflow permission required by your
 GitHub Models setup; a token without model access simply produces the local
 fallback.
+
+`auto_enable_secret_scanning` is `false` by default. When explicitly enabled,
+the kit turns on secret scanning only after GitHub confirms that the repository
+is entitled to the feature. The GitHub App installation token must have
+repository `Administration: write`; otherwise the audit leaves the configured
+severity in place and reports the permission failure with a manual enablement
+link. The kit never attempts to purchase or assign a GitHub Secret Protection
+license. For eligibility, licensing, and manual rollout guidance, see
+[GitHub's secret-scanning availability documentation](https://docs.github.com/en/code-security/secret-scanning/introduction/about-secret-scanning#how-can-i-access-this-feature).
 
 ## ⚠️ Runtime and repository notes
 
@@ -689,6 +748,10 @@ pip install -e ".[dev]"
 pytest test/ -v
 ruff check src test
 ```
+
+The offline suite parses every embedded Python heredoc and runs `bash -n`
+against every composite Bash step. These checks catch script syntax failures
+before the x64/arm64 self-scan runs; they do not replace the live scanner tests.
 
 ## 📜 License
 
